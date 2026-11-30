@@ -10,6 +10,8 @@ import androidx.annotation.NonNull
 import android.app.Application
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.facebook.FacebookSdk
 import com.facebook.appevents.AppEventsLogger
@@ -20,6 +22,7 @@ import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
 import java.math.BigDecimal
 import java.util.Currency
+import java.util.concurrent.Executors
 import com.facebook.LoggingBehavior
 
 /** FacebookAppEventsPlugin */
@@ -33,6 +36,14 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
   private lateinit var anonymousId: String
 
   private val logTag = "FacebookAppEvents"
+
+  /**
+   * Runs [AppEventsLogger.logEvent] off the main thread, one event at a time and in order:
+   * building and checking an event took about 3.5 ms (up to 17 ms) on the main thread, which also
+   * runs Flutter's UI.
+   */
+  private val logEventExecutor = Executors.newSingleThreadExecutor()
+  private val mainHandler = Handler(Looper.getMainLooper())
 
   private var application: Application? = null
   private var applicationContext: Context? = null
@@ -202,19 +213,24 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
     val parameters = call.argument<Map<String, Any>>("parameters")
     val valueToSum = call.argument<Double>("_valueToSum")
 
-    if (valueToSum != null && parameters != null) {
-      val parameterBundle = createBundleFromMap(parameters)
-      appEventsLogger.logEvent(eventName, valueToSum, parameterBundle)
-    } else if (valueToSum != null) {
-      appEventsLogger.logEvent(eventName, valueToSum)
-    } else if (parameters != null) {
-      val parameterBundle = createBundleFromMap(parameters)
-      appEventsLogger.logEvent(eventName, parameterBundle)
-    } else {
-      appEventsLogger.logEvent(eventName)
+    logEventExecutor.execute {
+      try {
+        if (valueToSum != null && parameters != null) {
+          val parameterBundle = createBundleFromMap(parameters)
+          appEventsLogger.logEvent(eventName, valueToSum, parameterBundle)
+        } else if (valueToSum != null) {
+          appEventsLogger.logEvent(eventName, valueToSum)
+        } else if (parameters != null) {
+          val parameterBundle = createBundleFromMap(parameters)
+          appEventsLogger.logEvent(eventName, parameterBundle)
+        } else {
+          appEventsLogger.logEvent(eventName)
+        }
+        mainHandler.post { result.success(null) }
+      } catch (e: Exception) {
+        mainHandler.post { result.error("LOG_EVENT_FAILED", e.message, null) }
+      }
     }
-
-    result.success(null)
   }
 
   private fun handlePushNotificationOpen(call: MethodCall, result: Result) {
