@@ -1,13 +1,15 @@
 name: facebook_app_events
-description: Flutter plugin for Facebook App Events, an app measurement
-  solution that provides insight on app usage and user engagement in Facebook Analytics.
-version: 0.30.5
+description: Flutter plugin for Meta's Facebook App Events SDK. Log app events on
+  Android and iOS for ads measurement, attribution and audiences.
+version: 0.35.2
 homepage: https://oddb.it/app-events-pubspec
 repository: https://github.com/oddbit/flutter_facebook_app_events
+funding:
+  - https://github.com/sponsors/oddbit
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
-  flutter: '>=3.38.0'
+  flutter: '>=3.41.0'
 
 dependencies:
   flutter:

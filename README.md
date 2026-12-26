@@ -8,13 +8,27 @@
 
 Flutter plugin for [Facebook App Events](https://oddb.it/rhg), Meta's app measurement and ad attribution SDK.
 
+Built and maintained by [Oddbit](https://oddb.it/website), a Swedish-led software studio with web, mobile and AI products in production since 2017. **Need senior Flutter engineers? [Get a free intro call](https://oddbit.id/en/contact?utm_source=pub.dev&utm_medium=readme&utm_campaign=facebook_app_events&utm_content=top).**
+
 > An app event is an action that takes place in your app or on your web page such as a person installing your app or completing a purchase. Facebook App Events allows you to track these events to measure ad performance, and build audiences for ad targeting.
 
 ## Documentation
 
 - Plugin API reference (auto-generated): [pub.dev/documentation/facebook_app_events/latest](https://oddb.it/gie)
-- Flutter integration guides: [oddbit.id guides for this plugin](https://oddb.it/fbae-guides)
-- Meta App Events overview: [developers.facebook.com/docs/app-events](https://oddb.it/rhg)
+- Guides, troubleshooting and background: [oddbit.id guides for this plugin](https://oddb.it/fbae-guides)
+- Meta App Events overview: [developers.facebook.com/docs/app-events](https://oddb.it/rhg). What that surface maps to in Flutter, and what it leaves to your app: [what Facebook App Events covers in Flutter](https://oddb.it/fbae-guide-app-events)
+
+This README is the quick start. The reasoning behind each setting, platform differences in depth, and what to do when something does not work are in the [guides](https://oddb.it/fbae-guides).
+
+## Requirements
+
+| | Minimum |
+| --- | --- |
+| Flutter | 3.41.0 |
+| iOS deployment target | 15.0 |
+| Xcode | 26.4 |
+
+On an older Xcode the build fails inside the Facebook SDK with errors that do not mention Xcode: [Facebook SDK `.swiftinterface` build errors](https://oddb.it/fbae-guide-xcode).
 
 ## Setting things up
 
@@ -22,8 +36,8 @@ You must first create an app at Facebook for developers: [developers.facebook.co
 
 1. Get your app id (referred to as `[APP_ID]` below)
 2. Get your client token (referred to as `[CLIENT_TOKEN]` below).
-   See "[Facebook Doc: Client Tokens](https://oddb.it/jex)" for more information and how to obtain it.
-
+   See "[Facebook Doc: Client Tokens](https://oddb.it/jex)" for how to obtain it.
+   It is not the app id, and it goes in a different file on each platform: [where the Facebook client token goes](https://oddb.it/fbae-guide-client-token).
 
 ### Configure Android
 
@@ -34,7 +48,6 @@ Read through the "[Get Started with App Events (Android)](https://oddb.it/e2i)" 
 <resources>
   <string name="facebook_app_id">[APP_ID]</string>
   <string name="facebook_client_token">[CLIENT_TOKEN]</string>
-  <string name="fb_login_protocol_scheme">fb[APP_ID]</string>
   <string name="app_name">[APP_NAME]</string>
 </resources>
 ```
@@ -50,11 +63,11 @@ After that, add that string resource reference to your main `AndroidManifest.xml
 </application>
 ```
 
+Leave out the `com.facebook.FacebookActivity` and `com.facebook.CustomTabActivity` entries from that tutorial. They belong to Facebook Login, which this plugin does not include, and the "FacebookActivity is not declared" warning the SDK logs at startup can be ignored.
+
 ### Configure iOS
 
-Read through the "[Getting Started with App Events for iOS](https://oddb.it/77p)" and "[Getting Started with the Facebook SDK for iOS](https://oddb.it/hei)" guides. In particular, follow [step 5](https://oddb.it/279) by opening `Info.plist` "As Source Code" and add the following
-
-- If your code does not have `CFBundleURLTypes`, add the following just before the final `</dict>` element:
+Follow [step 5 of Meta's iOS guide](https://oddb.it/279): open `Info.plist` "As Source Code" and add the following just before the final `</dict>` element. If the file already has a `CFBundleURLTypes` array, add the `<dict>` to it instead of adding a second array.
 
 ```xml
 <key>CFBundleURLTypes</key>
@@ -74,150 +87,158 @@ Read through the "[Getting Started with App Events for iOS](https://oddb.it/77p)
 <string>[APP_NAME]</string>
 ```
 
-- If your code already contains `CFBundleURLTypes`, insert the following:
+If your app targets an iOS version below 15.0, raise `IPHONEOS_DEPLOYMENT_TARGET` to `15.0` in `ios/Runner.xcodeproj` and, if your `ios/Podfile` has an uncommented `platform :ios, ...` line, set it to `'15.0'` as well.
 
-```xml
-<array>
- <dict>
- <key>CFBundleURLSchemes</key>
- <array>
-   <string>fb[APP_ID]</string>
- </array>
- </dict>
-</array>
-<key>FacebookAppID</key>
-<string>[APP_ID]</string>
-<key>FacebookClientToken</key>
-<string>[CLIENT_TOKEN]</string>
-<key>FacebookDisplayName</key>
-<string>[APP_NAME]</string>
-```
+The plugin works with both **Swift Package Manager** (the Flutter default since 3.44) and **CocoaPods**, and with both the `UIScene` and the legacy app-delegate lifecycle, without extra configuration. Which integration your build uses, and how to switch: [Swift Package Manager setup for this plugin](https://oddb.it/fbae-guide-spm).
 
-#### Swift Package Manager (SPM)
+**Upgrading with CocoaPods across a Facebook SDK major** (for example from plugin 0.31.x): run `cd ios && pod update FBSDKCoreKit` once. Otherwise the build stops with "changed the constraints of dependency `FBSDKCoreKit`".
 
-This plugin supports iOS integration via both **CocoaPods** (Flutter default) and **Swift Package Manager**.
-
-- CocoaPods (default): no additional steps beyond the configuration above.
-- Swift Package Manager: the plugin includes a Swift package manifest at [ios/facebook_app_events/Package.swift](https://oddb.it/fbae-package-swift). Facebook's official iOS SDK also documents SPM support (see [Swift Package Manager](https://oddb.it/s73)).
-
-#### iOS UIScene lifecycle
-
-This plugin supports both the legacy `UIApplicationDelegate` lifecycle and the newer **`UIScene`** lifecycle (the default for apps built with Flutter 3.38+). It registers as both an application delegate and a scene delegate, so Facebook URL callbacks (deep links and deferred app links) reach the SDK regardless of which lifecycle your app uses. No extra host-app configuration is required beyond the standard Facebook setup above.
-
-Because this plugin uses Flutter's scene-delegate plugin APIs (`FlutterSceneLifeCycleDelegate` / `addSceneDelegate`), added in Flutter 3.38, it requires **Flutter 3.38.0 or newer**.
-
-## About Facebook App Events
-
-Please refer to the official SDK documentation for correct and expected behavior (see documentation [iOS](https://oddb.it/wks) and [Android](https://oddb.it/yu2)). Please
-[report an issue](https://oddb.it/3wd)
-if you find anything that is not working according to official documentation.
-
-### API scope
-
-The plugin mirrors the App Events surface of the native SDKs 1:1. If a method exists on `AppEvents` (iOS) / `AppEventsLogger` or the related `Settings` / `FacebookSdk` toggles (Android), you should find it here under the same name. A few native APIs are intentionally **not** exposed because they don't translate to Flutter: the access-token overloads of `logEvent`/`logPurchase`, hybrid-webview augmentation (`augmentWebView` / `augmentHybridWebView`), the Unity integration hooks, and iOS-only `logFailedStoreKit2Purchase`. If you need one of these, please [open an issue](https://oddb.it/3wd).
-
-## Dependencies on Facebook SDK
-Every now and then it is necessary for this plugin to update the Facebook SDK dependency. We follow the major
-version of the current Facebook SDK in order to be as compatible as possible with other dependencies in your
-project. 
-
-For Facebook SDK release notes, see [iOS](https://oddb.it/ikt) and [Android](https://oddb.it/un7).
-
-Please do note that it means that you get "the latest version" up until next major release, and it might
-be a source of unexpected behavior for you if you are not aware of this. It is a preferred option to the
-alternative of locking into a specific MINOR version of the SDK, which might be causing incompatibilities 
-with your other plugins or dependencies.
-
-## Troubleshooting
-
-### Events are not showing up in Events Manager
-
-**Symptom:** you call `logEvent` and nothing appears in Events Manager, or the counts disagree with your own database.
-
-**First check:** use **Test Events** in Events Manager rather than the aggregate dashboards, which are delayed and deduplicated. Call `flush()` to send immediately instead of waiting for the SDK's batching. If nothing arrives at all, the cause is almost always configuration rather than the plugin: a missing or wrong app id or client token, or a value type the SDK refuses (see [Event parameter values](#event-parameter-values) below).
-
-Full diagnosis, split by layer (configuration, transport, attribution), with per-platform verification steps: [events not showing in Events Manager](https://oddb.it/fbae-guide-not-landing).
-
-### Facebook Event Manager "Please Upgrade SDK" warning
-
-When setting up codeless events in Facebook Event Manager, you may encounter a warning message stating:
-> "To use the codeless event setup tool, you will need to update to Facebook SDK Version 4.34.0 or higher."
-
-**This is a defect in the Events Manager UI and does not indicate an actual problem with your SDK version.** Version 4.34.0 is from the 4.x line, years older than the plugin's Facebook SDK 18.x, and the version it asks for is not the version it checks for.
-
-**Do not downgrade your SDK, and do not add the deprecated `FacebookSDK` umbrella pod** (Meta stopped publishing it after 11.2.1 in September 2021). Instead:
-
-1. Ignore the warning. Your SDK is already current.
-2. Codeless events should still work despite the warning message.
-3. Verify your configuration: `FacebookAppID`, `FacebookClientToken` and `FacebookDisplayName` in `Info.plist` on iOS; `facebook_app_id` and `facebook_client_token` in `strings.xml`, referenced as meta-data in `AndroidManifest.xml`, on Android.
-4. Test on a physical device by shaking it to open the codeless event setup tool.
-5. To confirm the SDK is logging at all, call `setDebugLoggingEnabled(true)` and watch for app event and network request logs.
-
-**Codeless setup is gated by Meta server-side, not by an app-side flag.** Meta's docs for codeless debug logging ([iOS](https://oddb.it/m28), [Android](https://oddb.it/ji7)) describe the `FacebookCodelessDebugLogEnabled` (`Info.plist`) and `com.facebook.sdk.CodelessDebugLogEnabled` (Android manifest) flags, but in Facebook SDK 18.x neither flag has a consumer left in the SDK, so setting either changes nothing. On Android the codeless path is armed by `CodelessManager.onActivityResumed` from Meta's fetched app settings; on iOS by `FBSDKCodelessIndexer` from the `auto_event_setup_enabled` field Meta returns.
-
-Why the warning appears, what the SDK actually checks, and how to tell a UI defect from a real misconfiguration: [the "Please Upgrade SDK" warning explained](https://oddb.it/fbae-guide-codeless).
-
-Related reports, for what they actually show rather than as explanations of this warning:
-
-- [GitHub Issue #402](https://oddb.it/7eq): Events Manager telling a developer on a current SDK to remove `FBSDKCoreKit`, `FBSDKLoginKit`, `FBSDKShareKit`, `FBSDKPlacesKit` and `FBSDKMessengerShareKit` from their Podfile, including the pod that logs app events. A different Events Manager message from the one above, closed as stale in March 2025 with no diagnosis.
-- [Facebook iOS SDK Issue #2513](https://oddb.it/hrz): the same family of false "upgrade your SDK" report, on SDK 17.1.0, where Events Manager claimed the app needed updating in order to serve ads to users on iOS 14.5 or higher. Closed as a duplicate.
-
-## Known Limitations
-
-### Graph API Version
-
-The Facebook SDK v18.x ships with an outdated default Graph API version that Meta has already removed:
-
-| Platform | SDK default | Removed by Meta |
-|---|---|---|
-| iOS SDK v18.x | `v17.0` | September 12, 2025 |
-| Android SDK v18.x | `v16.0` | May 14, 2025 |
-
-This plugin works around the issue by overriding the Graph API version to `v24.0` during plugin initialization. This requires no extra configuration for the vast majority of apps.
-
-Calls to a removed version are not rejected. Meta routes them to the oldest version that is still usable, so the app keeps working while silently using a version nobody chose. What reaches you instead is a deprecation notice from Meta with a removal deadline, on a version you did not knowingly pick. That is what [#474](https://oddb.it/fbae-issue-474) in this repository was.
-
-If you need to target a specific Graph API version (e.g. to pin to the same version as your backend), call `setGraphApiVersion` as early as possible in app startup before using features that may trigger Graph API requests:
+## Usage
 
 ```dart
 final facebookAppEvents = FacebookAppEvents();
 
-// Override the Graph API version (optional, the plugin sets a current default)
-await facebookAppEvents.setGraphApiVersion('v24.0');
+await facebookAppEvents.logEvent(
+  name: 'button_clicked',
+  parameters: {'button_id': 'the_clickme_button'},
+);
 
-// Then activate the app as usual
-await facebookAppEvents.activateApp();
+await facebookAppEvents.logPurchase(amount: 9.99, currency: 'USD');
 ```
 
-Refer to Meta's [Graph API changelog](https://oddb.it/ku2) for currently active versions.
+Event parameter values must be `String`, `num` or `bool`. Anything else throws an `ArgumentError`, because the native SDKs silently drop an event that carries another type. Encode lists and maps as a JSON string first.
 
-This is a plugin-specific workaround for a [known upstream issue in the iOS SDK](https://oddb.it/y8r) and [Android SDK](https://oddb.it/gmy). When Meta releases SDK v19.x with a corrected default, this override will become a no-op and the method can safely be removed from your code.
+The plugin mirrors the App Events API of the native SDKs 1:1. What it leaves out on purpose: [what Facebook App Events covers in Flutter](https://oddb.it/fbae-guide-app-events). Missing something? [Open an issue](https://oddb.it/3wd).
 
-### Event parameter values
+## Consent: deferring SDK initialization
 
-The native Facebook SDKs only accept `String` and numeric event parameter values. An event carrying any other value type is **silently dropped** by the SDK. To protect against that, `logEvent` (and the helpers that route through it) accepts `String`, `num`, and `bool` values: booleans are converted to `"1"`/`"0"` (Meta's yes/no convention) so events are recorded identically on both platforms, and any other value type throws an `ArgumentError`. Encode structured values (lists, maps) as a JSON string first, as Meta prescribes for parameters like `fb_content`.
+By default the Facebook SDK initializes before your Dart code runs, and initializing contacts Meta. The auto-log flags do not prevent that. To hold the SDK back until the user has consented, turn automatic initialization off:
 
-### `clearUserDataForType` on Android
+```xml
+<!-- ios/Runner/Info.plist -->
+<key>FacebookAutoInitEnabled</key>
+<false/>
+```
 
-`clearUserDataForType` is **functional on iOS** but is a **no-op on Android** (a warning is logged). The Android `AppEventsLogger` exposes no per-field clear; call `clearUserData()` to clear all previously-set user data fields at once.
+```xml
+<!-- android/app/src/main/AndroidManifest.xml, under <application> -->
+<meta-data android:name="com.facebook.sdk.AutoInitEnabled" android:value="false"/>
+```
+
+```dart
+// After the user has consented, and on every later launch where consent is
+// already stored. The plugin does not remember the decision for you.
+await facebookAppEvents.initializeSdk();
+await facebookAppEvents.activateApp(); // only if auto-logging is also off
+```
+
+**On iOS, call `initializeSdk()` before anything else.** Until then every other call (except `setGraphApiVersion`) fails with `sdkNotInitialized`. Android does not enforce that order, so a flow that works on Android can still be wrong for iOS.
+
+The full picture, including what Android still does before consent: [holding the Facebook SDK back until consent](https://oddb.it/fbae-guide-consent).
+
+## Event metadata (Facebook SDK v19)
+
+**Since SDK v19, every event carries the screen title and the last URL that opened your app, query string included.** That covers OAuth and magic-link callbacks, and on Android the URL is stored from process start, even when initialization is deferred. It is on by default. To opt out:
+
+```xml
+<!-- ios/Runner/Info.plist -->
+<key>FBSDKAutoLogMetaDataEnabled</key>
+<false/>
+```
+
+```xml
+<!-- android/app/src/main/AndroidManifest.xml, under <application> -->
+<meta-data android:name="com.facebook.sdk.AutoLogMetaDataEnabled" android:value="false"/>
+```
+
+To turn it on after consent, call `setAutoLogMetaDataEnabled(true)` (on iOS after `initializeSdk()`). What exactly is collected, where it is stored and when it leaves the device: [what Facebook SDK v19 attaches to your events](https://oddb.it/fbae-guide-event-metadata).
+
+## Handling errors
+
+When a native handler reports an error, the plugin method throws a `FacebookAppEventsException`. Its `errorCode` is a `FacebookAppEventsErrorCode`:
+
+| `errorCode` | Wire code | Meaning |
+| --- | --- | --- |
+| `invalidArgument` | `INVALID_ARGUMENT` | An argument was missing or malformed. The message says which one. |
+| `sdkNotInitialized` | `sdk_not_initialized` | The native SDK is not initialized. Call `initializeSdk()` first. |
+| `sdkInitializationFailed` | `sdk_initialization_failed` | `initializeSdk()` could not start the SDK (Android). The message is the SDK's reason. |
+| `missingContext` | `missing_context` | The plugin has no Android `Context`. |
+| `missingApplication` | `missing_application` | The plugin has no Android `Application`. |
+| `unknown` | anything else | An error the plugin does not classify, typically thrown by the native SDK. The raw code is in `code`. |
+
+```dart
+try {
+  await facebookAppEvents.initializeSdk();
+} on FacebookAppEventsException catch (e) {
+  if (e.errorCode == FacebookAppEventsErrorCode.sdkInitializationFailed) {
+    debugPrint('Facebook SDK could not start: ${e.message}');
+  }
+}
+```
+
+Compare `errorCode`, not `code`: `code` is the wire string from the table, not the enum name. New values can be added to the enum in later releases, so keep a wildcard branch when you `switch` over it.
+
+`FacebookAppEventsException` extends Flutter's `PlatformException`, and `code` still holds the wire code. Code that catches `PlatformException` and compares `e.code` strings keeps working. Invalid arguments caught in Dart before the call reaches the native side, such as an unsupported event parameter type, throw `ArgumentError` as before.
+
+## Platform notes
+
+- **Graph API version.** The plugin pins the Graph API version to `v24.0` on both platforms, because the Android SDK still defaults to a version Meta has removed. Override it with `setGraphApiVersion('vXX.0')` early in startup if you need a specific one. Background: [which Facebook SDK version you actually get](https://oddb.it/fbae-guide-sdk-versions).
+- **Facebook SDK version.** The plugin follows the SDK's major version (currently v19) and does not pin a minor, so two builds can resolve different SDK releases. The same guide explains how to read what you got. Release notes: [iOS](https://oddb.it/ikt), [Android](https://oddb.it/un7).
+- **`clearUserDataForType`** works on iOS and is a no-op on Android, which has no per-field clear. Use `clearUserData()` there.
+- **`setUserData`** merges on both platforms: only the fields you pass are updated.
+
+## Troubleshooting
+
+| Symptom | Guide |
+| --- | --- |
+| Events do not show up in Events Manager, or counts disagree with yours | [Events not showing in Events Manager](https://oddb.it/fbae-guide-not-landing) |
+| iOS build fails with "Consecutive statements on a line must be separated by ';'" in a `.swiftinterface` file | [Facebook SDK `.swiftinterface` build errors](https://oddb.it/fbae-guide-xcode) |
+| A call fails with `sdk_not_initialized`, or `lateinit property appEventsLogger has not been initialized` | [Holding the Facebook SDK back until consent](https://oddb.it/fbae-guide-consent) |
+| Events Manager says "Please Upgrade SDK" to version 4.34.0 | [The "Please Upgrade SDK" warning explained](https://oddb.it/fbae-guide-codeless) |
+| Not sure where the client token goes, or events fail silently after setup | [Where the Facebook client token goes](https://oddb.it/fbae-guide-client-token) |
+| Swift Package Manager will not resolve the Facebook SDK | [Swift Package Manager setup](https://oddb.it/fbae-guide-spm) |
+
+All guides: [oddbit.id guides for this plugin](https://oddb.it/fbae-guides).
 
 ## Compatibility alerts
 
-When Meta ships something that breaks Flutter apps, we email what changed and what to do about it. Facebook SDK v18 defaulting to Graph API versions Meta had already removed was one of those. A few times a year, only when something real happened. Not a newsletter.
+When Meta ships something that breaks Flutter apps, we email what changed and what to do about it. A few times a year, only when something real happened. Not a newsletter.
 
 [Subscribe to compatibility alerts](https://oddb.it/fbae-alerts)
 
 ## Getting help
 
-**Plugin defects are fixed for free, always.** If this plugin does not behave the way the native SDK documents, [open an issue](https://oddb.it/3wd). No conditions attached.
+**When the plugin is at fault, we fix it free.** If this plugin does not behave the way the native SDK documents, [open an issue](https://oddb.it/3wd).
 
 **Questions about using or configuring App Events:** start with the [guides](https://oddb.it/fbae-guides), then the [repository discussions](https://oddb.it/z42) or [StackOverflow](https://oddb.it/ywj).
 
-**Attribution debugging where ad spend is on the line:** if installs and purchases are not matching up between your app, Events Manager and Ads Manager, that is usually not a plugin bug and not a quick answer. We offer a [Meta attribution audit](https://oddb.it/fbae-audit): a one hour diagnostic call at $300, credited in full against the audit fee if you go ahead, booked first and invoiced after we have read your intake answers. If the cause turns out to be a defect in this plugin, we fix it free and you keep the diagnostic.
+**Installs and purchases do not match in Ads Manager?** That is usually not a plugin bug, and not a quick answer. Start with a [free 20 minute call](https://oddb.it/fbae-audit): tell us what your numbers look like and where they disagree. If the cause is a defect in this plugin, we fix it free. If you need more help than that, our team is for hire.
 
-### Who maintains this
+## Work with the team behind this plugin
 
-Oddbit is a senior-led studio, based in Indonesia with roots in Sweden, shipping Flutter, Firebase and analytics integrations. `facebook_app_events` is one of the open source tools we maintain and use ourselves. Wiring up Meta attribution end to end, including consent flows, iOS App Tracking Transparency and SKAdNetwork, and getting events to actually land in Events Manager, gets fiddly. If your team hits a wall, or you would like an experienced pair of hands, [talk to us at oddbit.id](https://oddb.it/website).
+**Senior engineers who stay on your product for years.** We have maintained this plugin since 2019, and we work the same way for our clients: the people who build your app keep running it after launch.
+
+- **50+ projects delivered** since 2017, in Flutter, Firebase, Google Cloud and the web
+- **Your first two engineers within a month** of signing
+- **No layers:** you talk to the engineers who write your code
+
+Three ways to work with us:
+
+| | For |
+| --- | --- |
+| **Dedicated team** | A product that needs engineers for a year or more |
+| **Project** | A defined scope: workshop, design, build and launch |
+| **[Prototype to production](https://oddbit.id/en/solutions/prototype-to-production?utm_source=pub.dev&utm_medium=readme&utm_campaign=facebook_app_events&utm_content=work-with-us)** | An app built with AI that needs a review and hardening before real users arrive |
+
+See what we built in Flutter for [Fame Capital](https://oddbit.id/en/projects/fame-capital?utm_source=pub.dev&utm_medium=readme&utm_campaign=facebook_app_events&utm_content=work-with-us), a digital wealth platform on web and mobile, and [FarmGate](https://oddbit.id/en/projects/farmgate?utm_source=pub.dev&utm_medium=readme&utm_campaign=facebook_app_events&utm_content=work-with-us), an online livestock auction.
+
+**[Get a free intro call](https://oddbit.id/en/contact?utm_source=pub.dev&utm_medium=readme&utm_campaign=facebook_app_events&utm_content=work-with-us)** or email [hello@oddbit.id](mailto:hello@oddbit.id).
+
+## Sponsors
+
+Does your company's app depend on this plugin? [Sponsor it on GitHub](https://github.com/sponsors/oddbit) and help us keep up with every Facebook SDK and Flutter release.
+
+Company sponsors are listed here with their name and a link. Premium sponsors get their logo near the top of this page.
 
 ## Getting involved
 First of all, thank you for even considering to get involved. You are a real super :star: and we :heart: you! 

@@ -19,13 +19,7 @@ class MyApp extends StatelessWidget {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                FutureBuilder(
-                  future: facebookAppEvents.getAnonymousId(),
-                  builder: (context, snapshot) {
-                    final id = snapshot.data ?? '???';
-                    return Text('Anonymous ID: $id');
-                  },
-                ),
+                const _ConsentGate(),
                 MaterialButton(
                   child: Text("Click me!"),
                   onPressed: () {
@@ -76,6 +70,20 @@ class MyApp extends StatelessWidget {
                   child: Text("Disable advertiser ID collection"),
                   onPressed: () {
                     facebookAppEvents.setAdvertiserIdCollectionEnabled(false);
+                  },
+                ),
+                // The example opts out of metadata collection in its manifest and
+                // Info.plist, so "enable" is the post-consent step of that flow.
+                MaterialButton(
+                  child: Text("Enable event metadata collection"),
+                  onPressed: () {
+                    facebookAppEvents.setAutoLogMetaDataEnabled(true);
+                  },
+                ),
+                MaterialButton(
+                  child: Text("Disable event metadata collection"),
+                  onPressed: () {
+                    facebookAppEvents.setAutoLogMetaDataEnabled(false);
                   },
                 ),
                 MaterialButton(
@@ -152,6 +160,72 @@ class MyApp extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Demonstrates deferred SDK initialization.
+///
+/// This example turns automatic initialization off on both platforms
+/// (`FacebookAutoInitEnabled` in `Info.plist`,
+/// `com.facebook.sdk.AutoInitEnabled` in `AndroidManifest.xml`), the way a
+/// consent-gated app would. Nothing below the button works on iOS until it has
+/// been pressed: every other call fails with a [FacebookAppEventsException]
+/// whose `errorCode` is [FacebookAppEventsErrorCode.sdkNotInitialized]. The
+/// anonymous ID is only read after initialization because reading it creates
+/// and persists the ID on iOS.
+class _ConsentGate extends StatefulWidget {
+  const _ConsentGate();
+
+  @override
+  State<_ConsentGate> createState() => _ConsentGateState();
+}
+
+class _ConsentGateState extends State<_ConsentGate> {
+  Future<String?>? _anonymousId;
+  String? _error;
+
+  Future<void> _initialize() async {
+    try {
+      await MyApp.facebookAppEvents.initializeSdk();
+    } on FacebookAppEventsException catch (e) {
+      // Branch on the typed code rather than on the raw `e.code` string.
+      final reason = switch (e.errorCode) {
+        FacebookAppEventsErrorCode.sdkInitializationFailed =>
+          'The Facebook SDK could not start: ${e.message}',
+        _ => 'initializeSdk failed (${e.errorCode.name}): ${e.message}',
+      };
+      if (!mounted) return;
+      setState(() => _error = reason);
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _error = null;
+      _anonymousId = MyApp.facebookAppEvents.getAnonymousId();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        MaterialButton(
+          onPressed: _initialize,
+          child: const Text("Initialize SDK (consent given)"),
+        ),
+        if (_error != null) Text(_error!),
+        FutureBuilder(
+          future: _anonymousId,
+          builder: (context, snapshot) {
+            if (_anonymousId == null) {
+              return const Text('SDK not initialized');
+            }
+            final id = snapshot.data ?? '???';
+            return Text('Anonymous ID: $id');
+          },
+        ),
+      ],
     );
   }
 }

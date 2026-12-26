@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.facebook.FacebookSdk
+import com.facebook.FacebookSdkNotInitializedException
 import com.facebook.appevents.AppEventsLogger
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
@@ -21,7 +22,9 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
 import java.math.BigDecimal
+import org.json.JSONObject
 import java.util.Currency
+import java.util.Locale
 import java.util.concurrent.Executors
 import com.facebook.LoggingBehavior
 
@@ -32,8 +35,13 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
   /// This local reference serves to register the plugin with the Flutter Engine and unregister it
   /// when the Flutter Engine is detached from the Activity
   private lateinit var channel : MethodChannel
-  private lateinit var appEventsLogger: AppEventsLogger
-  private lateinit var anonymousId: String
+
+  // Created on first use rather than at engine attach: `AppEventsLogger.newLogger` throws while the
+  // SDK is not initialized, and an exception in `onAttachedToEngine` leaves the plugin registered
+  // but half set up. `lazy` runs the initializer again on the next access if it threw.
+  private val appEventsLogger: AppEventsLogger by lazy(LazyThreadSafetyMode.NONE) {
+    AppEventsLogger.newLogger(FacebookSdk.getApplicationContext())
+  }
 
   private val logTag = "FacebookAppEvents"
 
@@ -45,24 +53,34 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
   private val logEventExecutor = Executors.newSingleThreadExecutor()
   private val mainHandler = Handler(Looper.getMainLooper())
 
+  // The entry of a push notification's payload that carries Meta's campaign data.
+  private val pushPayloadKey = "fb_push_payload"
+
   private var application: Application? = null
   private var applicationContext: Context? = null
 
   override fun onAttachedToEngine(@NonNull flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
-    channel = MethodChannel(flutterPluginBinding.binaryMessenger, "flutter.oddbit.id/facebook_app_events")
-    channel.setMethodCallHandler(this)
-
     applicationContext = flutterPluginBinding.applicationContext
     application = flutterPluginBinding.applicationContext.applicationContext as? Application
-    appEventsLogger = AppEventsLogger.newLogger(flutterPluginBinding.applicationContext)
-    anonymousId = AppEventsLogger.getAnonymousAppDeviceGUID(flutterPluginBinding.applicationContext)
 
-    // Override the Graph API version because Facebook Android SDK v18.x still defaults to v16.0,
-    // which was removed by Meta on May 14, 2025. This is a known upstream issue:
+    // Override the Graph API version because the Facebook Android SDK still defaults to v16.0
+    // (unchanged in v19.0.0, see ServerProtocol.getDefaultAPIVersion), which was removed by Meta on
+    // May 14, 2025. This is a known upstream issue:
     // https://github.com/facebook/facebook-android-sdk/issues/1308
     // Note: the SDK emits a Log.w in release builds when this is called, but the version is
     // still applied. This is intentional and correct behavior for a plugin.
     FacebookSdk.setGraphApiVersion("v24.0")
+
+    // Nothing above can throw, so the handler is only installed on a fully set up plugin.
+    channel = MethodChannel(flutterPluginBinding.binaryMessenger, "flutter.oddbit.id/facebook_app_events")
+    channel.setMethodCallHandler(this)
+
+    // The SDK normally initializes itself at process start. When it has not, say so here: this
+    // plugin never initializes it implicitly, only when Dart calls `initializeSdk()`.
+    if (!FacebookSdk.isInitialized()) {
+      Log.w(logTag, "The Facebook SDK is not initialized. Plugin calls that need it fail with " +
+          "sdk_not_initialized until initializeSdk() succeeds.")
+    }
   }
 
   override fun onDetachedFromEngine(@NonNull binding: FlutterPlugin.FlutterPluginBinding) {
@@ -72,7 +90,24 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
   }
 
   override fun onMethodCall(call: MethodCall, result: Result) {
+    // Most SDK entry points throw FacebookSdkNotInitializedException on an SDK that never
+    // initialized. Report that under the error code the iOS handler uses for the same state
+    // rather than as an opaque platform exception. Calls that do not need an initialized SDK,
+    // such as the persisted privacy toggles, are unaffected.
+    try {
+      dispatch(call, result)
+    } catch (e: FacebookSdkNotInitializedException) {
+      result.error(
+        "sdk_not_initialized",
+        "The Facebook SDK is not initialized. It normally initializes itself when the app " +
+            "starts; call initializeSdk() to initialize it, or to get the reason it cannot.",
+        null)
+    }
+  }
+
+  private fun dispatch(call: MethodCall, result: Result) {
     when (call.method) {
+      "initializeSdk" -> handleInitializeSdk(call, result)
       "activateApp" -> handleActivateApp(call, result)
       "clearUserData" -> handleClearUserData(call, result)
       "setUserData" -> handleSetUserData(call, result)
@@ -89,6 +124,7 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
       "setAdvertiserTracking" -> handleSetAdvertiserTracking(call, result)
       "setAdvertiserIdCollectionEnabled" -> handleSetAdvertiserIdCollectionEnabled(call, result)
       "setLimitEventAndDataUsage" -> handleSetLimitEventAndDataUsage(call, result)
+      "setAutoLogMetaDataEnabled" -> handleSetAutoLogMetaDataEnabled(call, result)
       "setGraphApiVersion" -> handleSetGraphApiVersion(call, result)
       "logProductItem" -> handleLogProductItem(call, result)
       "setPushNotificationsDeviceToken", "setPushNotificationToken" -> handleSetPushNotificationToken(call, result)
@@ -101,6 +137,48 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
 
       else -> result.notImplemented()
     }
+  }
+
+  // `sdkInitialize` is deprecated only because the SDK normally calls it itself at process start;
+  // it remains the documented way to initialize manually.
+  @Suppress("DEPRECATION")
+  private fun handleInitializeSdk(call: MethodCall, result: Result) {
+    // The SDK initializes itself at process start through `FacebookInitProvider`, which swallows
+    // any failure (a missing app id or client token, typically) and only logs it at info level.
+    // An app can also remove that provider to keep the SDK off. Either way the SDK is then not
+    // initialized at all, and this explicit call is the only place the plugin initializes it:
+    // doing so implicitly would start an SDK the app may be holding back for consent.
+    if (!FacebookSdk.isInitialized()) {
+      val context = applicationContext
+      if (context == null) {
+        result.error("missing_context", "could not initialize the SDK: Android context is missing", null)
+        return
+      }
+      try {
+        FacebookSdk.sdkInitialize(context)
+      } catch (e: Exception) {
+        // `sdkInitialize` marks the SDK initialized before its last steps, so a late failure
+        // leaves a usable SDK. Only an SDK that is still uninitialized is an error.
+        if (!FacebookSdk.isInitialized()) {
+          result.error("sdk_initialization_failed", e.message ?: e.javaClass.simpleName, null)
+          return
+        }
+        Log.w(logTag, "The Facebook SDK initialized, but not all of its startup steps ran", e)
+      }
+    }
+
+    // The common case: `com.facebook.sdk.AutoInitEnabled` is `false` in the manifest. On Android
+    // that flag does not keep the SDK asleep: `sdkInitialize` still runs at process start (app id
+    // and client token are loaded, `isInitialized()` is true, and this plugin's handlers work),
+    // it only skips `fullyInitialize()`. So this is the one call that is missing, and it is
+    // idempotent.
+    //
+    // Deliberately NOT `FacebookSdk.setAutoInitEnabled(true)`: that persists the flag to
+    // SharedPreferences, and `UserSettingsManager` reads the persisted value before the manifest,
+    // so a single call would override `AutoInitEnabled=false` on every later launch even after
+    // the user withdraws consent.
+    FacebookSdk.fullyInitialize()
+    result.success(null)
   }
 
   private fun handleActivateApp(call: MethodCall, result: Result) {
@@ -158,14 +236,14 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
 
   private fun handleGetApplicationId(call: MethodCall, result: Result) {
     // Read the live SDK setting rather than `appEventsLogger.applicationId`,
-    // which is captured when the logger is created at engine attach and would
+    // which is captured when the logger is first created and would
     // go stale if the app id is changed programmatically afterwards. This
     // matches the iOS handler, which reads `Settings.shared.appID`.
     result.success(FacebookSdk.getApplicationId())
   }
 
   private fun handleGetAnonymousId(call: MethodCall, result: Result) {
-    result.success(anonymousId)
+    result.success(AppEventsLogger.getAnonymousAppDeviceGUID(FacebookSdk.getApplicationContext()))
   }
 
   private fun handleSetGraphApiVersion(call: MethodCall, result: Result) {
@@ -212,19 +290,22 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
     }
     val parameters = call.argument<Map<String, Any>>("parameters")
     val valueToSum = call.argument<Double>("_valueToSum")
+    // Read here: it is created on first use, by the main thread only, and an SDK that is not
+    // initialized is reported by onMethodCall.
+    val logger = appEventsLogger
 
     logEventExecutor.execute {
       try {
         if (valueToSum != null && parameters != null) {
           val parameterBundle = createBundleFromMap(parameters)
-          appEventsLogger.logEvent(eventName, valueToSum, parameterBundle)
+          logger.logEvent(eventName, valueToSum, parameterBundle)
         } else if (valueToSum != null) {
-          appEventsLogger.logEvent(eventName, valueToSum)
+          logger.logEvent(eventName, valueToSum)
         } else if (parameters != null) {
           val parameterBundle = createBundleFromMap(parameters)
-          appEventsLogger.logEvent(eventName, parameterBundle)
+          logger.logEvent(eventName, parameterBundle)
         } else {
-          appEventsLogger.logEvent(eventName)
+          logger.logEvent(eventName)
         }
         mainHandler.post { result.success(null) }
       } catch (e: Exception) {
@@ -236,18 +317,27 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
   private fun handlePushNotificationOpen(call: MethodCall, result: Result) {
     val action = call.argument<String>("action")
     val payload = call.argument<Map<String, Any>>("payload")
-    // Unlike logEvent parameters, the payload is not validated in the Dart
-    // layer, so map Bundle-incompatible values (e.g. lists) to a clean error
-    // instead of an opaque platform exception.
-    val payloadBundle = try {
-      createBundleFromMap(payload)
-    } catch (e: IllegalArgumentException) {
-      result.error("INVALID_ARGUMENT", e.message, null)
-      return
-    }
+    // A push payload is whatever the notification carried, so it can hold
+    // values a Bundle cannot (lists, typically). The SDK only reads the
+    // `fb_push_payload` string from it, so those values are left out rather
+    // than failing the call. iOS accepts the same payloads.
+    val payloadBundle = createBundleFromMap(payload, skipUnsupportedValues = true)
     if (payloadBundle == null) {
       result.error("INVALID_ARGUMENT", "Payload is required", null)
       return
+    }
+
+    // The Android SDK reads Meta's entry as a JSON string, which is how FCM
+    // delivers it. An iOS-style notification carries it as a nested map;
+    // accept that form too so one Dart call works on both platforms.
+    val facebookPayload = payload?.get(pushPayloadKey)
+    if (facebookPayload is Map<*, *>) {
+      try {
+        payloadBundle.putString(pushPayloadKey, JSONObject(facebookPayload).toString())
+      } catch (e: RuntimeException) {
+        // Not representable as JSON (a null key, for example): leave the nested
+        // bundle in place, which the SDK ignores.
+      }
     }
 
     if (action != null) {
@@ -269,7 +359,10 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
     result.success(null)
   }
 
-  private fun createBundleFromMap(parameterMap: Map<String, Any?>?): Bundle? {
+  private fun createBundleFromMap(
+    parameterMap: Map<String, Any?>?,
+    skipUnsupportedValues: Boolean = false
+  ): Bundle? {
     if (parameterMap == null) {
       return null
     }
@@ -289,14 +382,16 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
         is Boolean -> bundle.putBoolean(key, value)
         is Map<*, *> -> {
           @Suppress("UNCHECKED_CAST")
-          val nestedBundle = createBundleFromMap(value as? Map<String, Any?>)
+          val nestedBundle = createBundleFromMap(value as? Map<String, Any?>, skipUnsupportedValues)
           if (nestedBundle != null) {
             bundle.putBundle(key, nestedBundle)
           }
         }
-        else -> throw IllegalArgumentException(
-            "Unsupported value type ${value.javaClass.simpleName} for key '$key'; " +
-            "encode structured values as a JSON string.")
+        else -> if (!skipUnsupportedValues) {
+          throw IllegalArgumentException(
+              "Unsupported value type ${value.javaClass.simpleName} for key '$key'; " +
+              "encode structured values as a JSON string.")
+        }
       }
     }
     return bundle
@@ -305,6 +400,20 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
   private fun handleSetAutoLogAppEventsEnabled(call: MethodCall, result: Result) {
     val enabled = call.arguments as? Boolean ?: false
     FacebookSdk.setAutoLogAppEventsEnabled(enabled)
+    result.success(null)
+  }
+
+  // Persisted; overrides the com.facebook.sdk.AutoLogMetaDataEnabled manifest entry. The SDK
+  // clears the stored inbound URL and user journey itself when the flag is turned off. Because
+  // `false` is both persisted and destructive, a malformed argument is rejected rather than
+  // defaulted to false like the other boolean toggles.
+  private fun handleSetAutoLogMetaDataEnabled(call: MethodCall, result: Result) {
+    val enabled = call.arguments as? Boolean
+    if (enabled == null) {
+      result.error("INVALID_ARGUMENT", "setAutoLogMetaDataEnabled requires a boolean argument", null)
+      return
+    }
+    FacebookSdk.setAutoLogMetaDataEnabled(enabled)
     result.success(null)
   }
 
@@ -395,9 +504,11 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
     result.success(null)
   }
 
+  // Case-insensitive, like the iOS handler: `Currency.getInstance` itself only
+  // accepts upper case.
   private fun currencyFromCode(code: String): Currency? {
     return try {
-      Currency.getInstance(code)
+      Currency.getInstance(code.uppercase(Locale.ROOT))
     } catch (e: IllegalArgumentException) {
       null
     }
@@ -461,7 +572,7 @@ class FacebookAppEventsPlugin: FlutterPlugin, MethodCallHandler {
 
   private fun handleClearUserDataForType(call: MethodCall, result: Result) {
     // Android's AppEventsLogger has no per-field clear; this is intentionally a
-    // no-op. Use clearUserData() to clear all fields. See README "Known Limitations".
+    // no-op. Use clearUserData() to clear all fields. See README "Platform notes".
     Log.w(logTag, "clearUserDataForType is not supported on Android; use clearUserData() to clear all fields.")
     result.success(null)
   }

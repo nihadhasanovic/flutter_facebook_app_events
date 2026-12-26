@@ -55,7 +55,7 @@ void main() {
           arguments: <String, dynamic>{
             'name': 'AdImpression',
             'parameters': <String, dynamic>{
-              'fb_ad_type': 'interstitial',
+              'ad_type': 'interstitial',
             },
           },
         ),
@@ -118,7 +118,8 @@ void main() {
       );
     });
 
-    test('logCompletedRegistration handles custom parameters and overrides', () async {
+    test('logCompletedRegistration handles custom parameters and overrides',
+        () async {
       await facebookAppEvents.logCompletedRegistration(
         registrationMethod: 'email',
         parameters: {
@@ -182,7 +183,7 @@ void main() {
           arguments: <String, dynamic>{
             'name': 'AdClick',
             'parameters': <String, dynamic>{
-              'fb_ad_type': 'rewarded_video',
+              'ad_type': 'rewarded_video',
             },
           },
         ),
@@ -424,6 +425,11 @@ void main() {
   });
 
   group('Configuration', () {
+    test('initializeSdk invokes the channel with no arguments', () async {
+      await facebookAppEvents.initializeSdk();
+      expect(methodCall, isMethodCall('initializeSdk', arguments: null));
+    });
+
     test('setGraphApiVersion forwards version string', () async {
       await facebookAppEvents.setGraphApiVersion('v24.0');
 
@@ -442,6 +448,15 @@ void main() {
       expect(
         methodCall,
         isMethodCall('setAutoLogAppEventsEnabled', arguments: true),
+      );
+    });
+
+    test('setAutoLogMetaDataEnabled forwards boolean', () async {
+      await facebookAppEvents.setAutoLogMetaDataEnabled(false);
+
+      expect(
+        methodCall,
+        isMethodCall('setAutoLogMetaDataEnabled', arguments: false),
       );
     });
 
@@ -516,7 +531,8 @@ void main() {
       );
     });
 
-    test('setDataProcessingOptions throws RangeError for values that do not '
+    test(
+        'setDataProcessingOptions throws RangeError for values that do not '
         'fit in 32 bits', () {
       expect(
         () => facebookAppEvents.setDataProcessingOptions(
@@ -826,8 +842,7 @@ void main() {
     });
 
     test('clearUserDataForType forwards field token', () async {
-      await facebookAppEvents
-          .clearUserDataForType(FacebookUserDataField.email);
+      await facebookAppEvents.clearUserDataForType(FacebookUserDataField.email);
       expect(
         methodCall,
         isMethodCall('clearUserDataForType', arguments: 'email'),

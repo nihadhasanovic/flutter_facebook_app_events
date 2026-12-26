@@ -9,6 +9,29 @@ import FBSDKCoreKit
 import FBSDKCoreKit_Basics
 
 public class FacebookAppEventsPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCycleDelegate {
+    /// Whether `ApplicationDelegate.shared.initializeSDK()` has been called,
+    /// either at registration or later via the `initializeSdk` method call.
+    ///
+    /// Until it has, the SDK is unconfigured: `AppEvents` validates its
+    /// configuration on every call and throws in DEBUG (silently drops the
+    /// call in release), the persisted `Settings` setters hit `fatalError`,
+    /// and lazy `Settings` properties that read Info.plist cache `nil`
+    /// forever. Everything that reaches the SDK is therefore gated on this.
+    private static var isSdkInitialized = false
+
+    /// Method calls that are safe before the SDK is initialized.
+    ///
+    /// `setGraphApiVersion` writes a plain lazy var on `Settings` that
+    /// `initializeSDK()` does not reset, so an early pin survives deferral.
+    /// Nothing else qualifies; notably `setDebugLoggingEnabled` is excluded
+    /// because `Settings.loggingBehaviors` lazily reads
+    /// `FacebookLoggingBehavior` from Info.plist through a provider that is
+    /// nil before configuration, so an early call would discard that setting.
+    private static let methodsAllowedBeforeInit: Set<String> = [
+        "initializeSdk",
+        "setGraphApiVersion",
+    ]
+
     public static func register(with registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(
             name: "flutter.oddbit.id/facebook_app_events",
@@ -19,11 +42,22 @@ public class FacebookAppEventsPlugin: NSObject, FlutterPlugin, FlutterSceneLifeC
         // Required for FB SDK 9.0, as it does not initialize the SDK automatically any more.
         // See: https://developers.facebook.com/blog/post/2021/01/19/introducing-facebook-platform-sdk-version-9/
         // "Removal of Auto Initialization of SDK" section
-        ApplicationDelegate.shared.initializeSDK()
+        //
+        // Apps that gate measurement on user consent can defer this by setting
+        // `FacebookAutoInitEnabled` to `false` in Info.plist and calling
+        // `initializeSdk()` from Dart once consent exists. Initializing reaches
+        // Meta (the gatekeeper fetch in `doSDKSetup` is gated on nothing) and
+        // writes to `UserDefaults`, so for those apps it cannot happen at
+        // registration time.
+        if autoInitEnabled {
+            initializeSdk()
+        }
 
-        // Override the Graph API version because Facebook iOS SDK v18.x still defaults to v17.0,
-        // which was removed by Meta on September 12, 2025. This is a known upstream issue:
-        // https://github.com/facebook/facebook-ios-sdk/issues/2610
+        // Pin the Graph API version. Facebook iOS SDK 18.0.x defaulted to v17.0, which was removed
+        // by Meta on September 12, 2025 (https://github.com/facebook/facebook-ios-sdk/issues/2610).
+        // The iOS SDK v19 defaults to v26.0, but the Android SDK v19 still defaults to the removed
+        // v16.0, so the plugin pins the same version on both platforms for consistent Graph
+        // behavior. Keep this literal in sync with the Android plugin and README.
         Settings.shared.graphAPIVersion = "v24.0"
 
         registrar.addMethodCallDelegate(instance, channel: channel)
@@ -36,12 +70,30 @@ public class FacebookAppEventsPlugin: NSObject, FlutterPlugin, FlutterSceneLifeC
         registrar.addSceneDelegate(instance)
     }
 
+    /// Whether the Facebook SDK should be initialized when the plugin
+    /// registers. An absent key means `true`, so existing apps are unaffected.
+    /// Only an explicit `<false/>` defers initialization.
+    private static var autoInitEnabled: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "FacebookAutoInitEnabled") as? Bool ?? true
+    }
+
+    /// Initializes the Facebook SDK and opens the gate on the method channel.
+    /// `initializeSDK()` is idempotent in the SDK (`hasInitializeBeenCalled`),
+    /// so calling this more than once is harmless.
+    private static func initializeSdk() {
+        ApplicationDelegate.shared.initializeSDK()
+        isSdkInitialized = true
+    }
+
     /// Connect app delegate with SDK
     public func application(
         _ app: UIApplication,
         open url: URL,
         options: [UIApplication.OpenURLOptionsKey: Any] = [:]
     ) -> Bool {
+        // An App Link URL reaching the SDK before initialization throws in
+        // DEBUG (`logIfAppLinkEvent` -> `validateConfiguration`).
+        guard Self.isSdkInitialized else { return false }
         // For Facebook SDK 18.x+, use the simplified URL handling
         return ApplicationDelegate.shared.application(app, open: url, options: options)
     }
@@ -53,6 +105,7 @@ public class FacebookAppEventsPlugin: NSObject, FlutterPlugin, FlutterSceneLifeC
     /// via its modern `application(_:open:options:)` API. Returns whether the
     /// SDK handled any of the URLs.
     public func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) -> Bool {
+        guard Self.isSdkInitialized else { return false }
         var handled = false
         for context in URLContexts {
             var options: [UIApplication.OpenURLOptionsKey: Any] = [:]
@@ -75,7 +128,19 @@ public class FacebookAppEventsPlugin: NSObject, FlutterPlugin, FlutterSceneLifeC
     }
 
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+        guard Self.isSdkInitialized || Self.methodsAllowedBeforeInit.contains(call.method) else {
+            result(FlutterError(
+                code: "sdk_not_initialized",
+                message: "The Facebook SDK has not been initialized. FacebookAutoInitEnabled is false "
+                    + "in Info.plist, so call initializeSdk() before \(call.method).",
+                details: nil
+            ))
+            return
+        }
+
         switch call.method {
+        case "initializeSdk":
+            handleInitializeSdk(call, result: result)
         case "activateApp":
             handleActivateApp(call, result: result)
         case "clearUserData":
@@ -108,6 +173,8 @@ public class FacebookAppEventsPlugin: NSObject, FlutterPlugin, FlutterSceneLifeC
             handleSetAdvertiserIdCollectionEnabled(call, result: result)
         case "setLimitEventAndDataUsage":
             handleSetLimitEventAndDataUsage(call, result: result)
+        case "setAutoLogMetaDataEnabled":
+            handleSetAutoLogMetaDataEnabled(call, result: result)
         case "setGraphApiVersion":
             handleSetGraphApiVersion(call, result: result)
         case "logProductItem":
@@ -129,6 +196,11 @@ public class FacebookAppEventsPlugin: NSObject, FlutterPlugin, FlutterSceneLifeC
         default:
             result(FlutterMethodNotImplemented)
         }
+    }
+
+    private func handleInitializeSdk(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+        Self.initializeSdk()
+        result(nil)
     }
 
     private func handleActivateApp(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -229,10 +301,11 @@ public class FacebookAppEventsPlugin: NSObject, FlutterPlugin, FlutterSceneLifeC
 
     private func handlePushNotificationOpen(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         let arguments = call.arguments as? [String: Any] ?? [:]
-        guard let payload = arguments["payload"] as? [String: Any] else {
+        guard let rawPayload = arguments["payload"] as? [String: Any] else {
             result(FlutterError(code: "INVALID_ARGUMENT", message: "Payload is required", details: nil))
             return
         }
+        let payload = Self.normalizedPushPayload(rawPayload)
 
         if let action = arguments["action"] as? String {
             AppEvents.shared.logPushNotificationOpen(payload: payload, action: action)
@@ -240,6 +313,44 @@ public class FacebookAppEventsPlugin: NSObject, FlutterPlugin, FlutterSceneLifeC
             AppEvents.shared.logPushNotificationOpen(payload: payload)
         }
         result(nil)
+    }
+
+    /// Returns `payload` with Meta's `fb_push_payload` entry in the only shape
+    /// the SDK can handle: a dictionary whose `campaign` is a string.
+    ///
+    /// `logPushNotificationOpen` subscripts that entry as a dictionary and
+    /// calls `length` on its `campaign` without checking either type, so any
+    /// other shape raises an Objective-C exception and takes the app down.
+    /// The common one is a JSON string, which is how FCM delivers the entry
+    /// (and the form the Android SDK expects), so that is parsed here. An
+    /// entry that cannot be brought into shape is dropped, which makes the
+    /// SDK ignore the notification.
+    private static func normalizedPushPayload(_ payload: [String: Any]) -> [String: Any] {
+        let key = "fb_push_payload"
+        guard let entry = payload[key] else { return payload }
+
+        var facebookPayload: [String: Any]?
+        if let dictionary = entry as? [String: Any] {
+            facebookPayload = dictionary
+        } else if let json = entry as? String, let data = json.data(using: .utf8) {
+            facebookPayload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        }
+
+        var normalized = payload
+        if var facebookPayload = facebookPayload {
+            switch facebookPayload["campaign"] {
+            case is String:
+                break
+            case let number as NSNumber:
+                facebookPayload["campaign"] = number.stringValue
+            default:
+                facebookPayload["campaign"] = nil
+            }
+            normalized[key] = facebookPayload
+        } else {
+            normalized[key] = nil
+        }
+        return normalized
     }
 
     private func handleSetUserId(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -254,6 +365,25 @@ public class FacebookAppEventsPlugin: NSObject, FlutterPlugin, FlutterSceneLifeC
     private func handleSetAutoLogAppEventsEnabled(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         let enabled = call.arguments as? Bool ?? false
         Settings.shared.isAutoLogAppEventsEnabled = enabled
+        result(nil)
+    }
+
+    // Persisted; overrides the FBSDKAutoLogMetaDataEnabled Info.plist key. Setting it to true
+    // installs the collectors without a relaunch, once the SDK's metadata-collection gatekeeper
+    // has been fetched; false clears the cached screen title and URLs. Stays behind the
+    // isSdkInitialized gate: the setter calls validateConfiguration(), which is fatal pre-init
+    // in debug builds. Because `false` is both persisted and destructive, a malformed argument
+    // is rejected rather than defaulted to false like the other boolean toggles.
+    private func handleSetAutoLogMetaDataEnabled(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+        guard let enabled = call.arguments as? Bool else {
+            result(FlutterError(
+                code: "INVALID_ARGUMENT",
+                message: "setAutoLogMetaDataEnabled requires a boolean argument",
+                details: nil
+            ))
+            return
+        }
+        Settings.shared.isMetaDataCollectionEnabled = enabled
         result(nil)
     }
 
@@ -281,8 +411,12 @@ public class FacebookAppEventsPlugin: NSObject, FlutterPlugin, FlutterSceneLifeC
     private func handlePurchased(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         let arguments = call.arguments as? [String: Any] ?? [:]
         guard let amount = arguments["amount"] as? Double,
-              let currency = arguments["currency"] as? String else {
+              let currencyCode = arguments["currency"] as? String else {
             result(FlutterError(code: "INVALID_ARGUMENT", message: "Amount and currency are required", details: nil))
+            return
+        }
+        guard let currency = Self.isoCurrencyCode(from: currencyCode) else {
+            result(Self.invalidCurrencyError(currencyCode))
             return
         }
 
@@ -339,7 +473,7 @@ public class FacebookAppEventsPlugin: NSObject, FlutterPlugin, FlutterSceneLifeC
               let link = arguments["link"] as? String,
               let title = arguments["title"] as? String,
               let priceAmount = arguments["priceAmount"] as? Double,
-              let currency = arguments["currency"] as? String else {
+              let currencyCode = arguments["currency"] as? String else {
             result(FlutterError(code: "INVALID_ARGUMENT", message: "Missing required logProductItem fields", details: nil))
             return
         }
@@ -355,6 +489,11 @@ public class FacebookAppEventsPlugin: NSObject, FlutterPlugin, FlutterSceneLifeC
         guard let availability = Self.productAvailability(from: availabilityToken),
               let condition = Self.productCondition(from: conditionToken) else {
             result(FlutterError(code: "INVALID_ARGUMENT", message: "Invalid availability or condition value", details: nil))
+            return
+        }
+
+        guard let currency = Self.isoCurrencyCode(from: currencyCode) else {
+            result(Self.invalidCurrencyError(currencyCode))
             return
         }
 
@@ -378,6 +517,32 @@ public class FacebookAppEventsPlugin: NSObject, FlutterPlugin, FlutterSceneLifeC
             parameters: parameters
         )
         result(nil)
+    }
+
+    /// Upper-cased ISO 4217 codes known to this OS version.
+    private static let isoCurrencyCodes: Set<String> = {
+        if #available(iOS 16, *) {
+            return Set(Locale.Currency.isoCurrencies.map { $0.identifier.uppercased() })
+        }
+        return Set(Locale.isoCurrencyCodes.map { $0.uppercased() })
+    }()
+
+    /// Returns `code` upper-cased if it is an ISO 4217 currency code, else nil.
+    ///
+    /// The SDK takes any string as a currency and logs it as is. The Android
+    /// SDK takes a `java.util.Currency`, so the Android handler has to reject
+    /// unknown codes; this keeps the two platforms the same.
+    private static func isoCurrencyCode(from code: String) -> String? {
+        let normalized = code.uppercased()
+        return isoCurrencyCodes.contains(normalized) ? normalized : nil
+    }
+
+    private static func invalidCurrencyError(_ code: String) -> FlutterError {
+        FlutterError(
+            code: "INVALID_ARGUMENT",
+            message: "'\(code)' is not a valid ISO 4217 currency code",
+            details: nil
+        )
     }
 
     private static func productAvailability(from token: String) -> AppEvents.ProductAvailability? {
